@@ -1,0 +1,52 @@
+# Entorno local de desarrollo — Postgres + pgvector y preparación de la base.
+#
+# Uso:
+#   docker compose up -d     # levanta la BD, corre migraciones y siembra el dataset
+#   docker compose down      # detiene (conserva el volumen de datos)
+#   docker compose down -v   # detiene y borra los datos
+#
+# El puerto publicado es 5432 por defecto; si está ocupado:
+#   DB_PORT=5433 docker compose up -d
+#
+# Al terminar, la base queda lista en (con el puerto elegido):
+#   postgresql+psycopg://iagmlops:fraud_dev_pw@localhost:5432/fraud   (agentes, SQLAlchemy)
+#   postgres://iagmlops:fraud_dev_pw@localhost:5432/fraud             (backend Node, pg)
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: fraud-pg
+    environment:
+      POSTGRES_DB: fraud
+      POSTGRES_USER: iagmlops
+      POSTGRES_PASSWORD: fraud_dev_pw
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U iagmlops -d fraud"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  setup:
+    image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+    container_name: fraud-pg-setup
+    working_dir: /app
+    environment:
+      DATABASE_URL: postgresql+psycopg://iagmlops:fraud_dev_pw@db:5432/fraud
+      UV_PROJECT_ENVIRONMENT: /venv
+    volumes:
+      - ./agents:/app
+      - uvcache:/root/.cache/uv
+      - venv:/venv
+    depends_on:
+      db:
+        condition: service_healthy
+    command: sh -c "uv sync --frozen && uv run alembic upgrade head && uv run python scripts/seed.py"
+
+volumes:
+  pgdata:
+  uvcache:
+  venv:

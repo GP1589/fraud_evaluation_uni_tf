@@ -1,0 +1,540 @@
+openapi: 3.0.0
+info:
+  title: Transactions and Cases API
+  version: 2.0.0
+  description: |
+    Transactions API (listado/detalle) y API de casos y revisión humana (HITL)
+    del motor de fraude. La creación de un caso (W0) persiste la transacción y
+    el caso en RECEIVED y encola a SQS; el worker del agente evalúa y persiste
+    la decisión (W2). La resolución humana (W3) transiciona a RESOLVED.
+servers:
+  - url: /api/v1
+paths:
+  /transactions:
+    get:
+      summary: List transactions with the case status
+      operationId: listTransactions
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+        - name: customer_id
+          in: query
+          schema:
+            type: string
+        - name: page
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            default: 1
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+      responses:
+        "200":
+          description: Paginated list of transactions ordered by timestamp descending
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TransactionList"
+        "422":
+          description: Invalid pagination parameters
+  /transactions/{transaction_id}:
+    parameters:
+      - name: transaction_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Get a transaction with its customer behavior
+      operationId: getTransaction
+      responses:
+        "200":
+          description: The transaction and its customer behavior (null when absent)
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [transaction, customer]
+                properties:
+                  transaction:
+                    $ref: "#/components/schemas/Transaction"
+                  customer:
+                    $ref: "#/components/schemas/CustomerBehavior"
+                    nullable: true
+        "404":
+          description: Transaction not found
+    post:
+      summary: Re-evaluate an existing transaction (enqueue to SQS)
+      operationId: reEvaluateTransaction
+      description: |
+        Encola el transaction_id a SQS sin cuerpo de petición; el worker del
+        agente re-evalúa la transacción y reemplaza el resultado sobre el mismo
+        caso (no se crea caso nuevo).
+      responses:
+        "202":
+          description: Transaction queued for evaluation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
+        "404":
+          description: Transaction not found
+  /cases:
+    post:
+      summary: Create a case (W0) and enqueue for evaluation
+      operationId: createCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateCaseRequest"
+      responses:
+        "202":
+          description: Case created and queued for evaluation
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseCreated"
+        "200":
+          description: The transaction_id already had a case (idempotent retry)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseCreated"
+        "422":
+          description: Invalid body (amount not decimal, channel not web/mobile, etc.)
+    get:
+      summary: List cases filtered by status (HITL queue with status=PENDING_HUMAN)
+      operationId: listCases
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [RECEIVED, ANALYZING, DECIDED, PENDING_HUMAN, RESOLVED, FAILED]
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        "200":
+          description: Page of case summaries
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseList"
+  /cases/{case_id}:
+    parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Get the full detail of a case
+      operationId: getCaseDetail
+      responses:
+        "200":
+          description: Case detail with decision, signals, citations and debate
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseDetail"
+        "404":
+          description: Case not found
+    post:
+      summary: Re-enqueue an existing case for evaluation
+      operationId: reEvaluateCase
+      responses:
+        "202":
+          description: Case queued for re-evaluation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [message]
+                properties:
+                  message:
+                    type: string
+        "404":
+          description: Case not found
+  /cases/{case_id}/resolution:
+    parameters:
+      - name: case_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Resolve a case pending human review (W3)
+      operationId: resolveCase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ResolutionRequest"
+      responses:
+        "200":
+          description: The case resolved (RESOLVED) with its human resolution
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CaseDetail"
+        "400":
+          description: Case is not PENDING_HUMAN
+        "404":
+          description: Case not found
+        "422":
+          description: Invalid body
+  /health:
+    get:
+      summary: Liveness probe
+      operationId: health
+      responses:
+        "200":
+          description: The process is alive
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+  /ready:
+    get:
+      summary: Readiness probe (database reachable)
+      operationId: ready
+      responses:
+        "200":
+          description: The database responds
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+        "503":
+          description: The database is not reachable
+components:
+  schemas:
+    Transaction:
+      type: object
+      required:
+        - transaction_id
+        - customer_id
+        - amount
+        - currency
+        - country
+        - channel
+        - device_id
+        - timestamp
+        - merchant_id
+      properties:
+        transaction_id:
+          type: string
+        customer_id:
+          type: string
+        amount:
+          type: string
+          description: Decimal serialized as string (never float)
+        currency:
+          type: string
+        country:
+          type: string
+        channel:
+          type: string
+          enum: [web, mobile]
+        device_id:
+          type: string
+        timestamp:
+          type: string
+          format: date-time
+        merchant_id:
+          type: string
+        status:
+          type: string
+          nullable: true
+          description: Case status (RECEIVED/ANALYZING/DECIDED/PENDING_HUMAN/RESOLVED/FAILED)
+    CustomerBehavior:
+      type: object
+      properties:
+        customer_id:
+          type: string
+        usual_amount_avg:
+          type: string
+        usual_hour_start:
+          type: integer
+        usual_hour_end:
+          type: integer
+        usual_countries:
+          type: array
+          items:
+            type: string
+          nullable: true
+        usual_devices:
+          type: array
+          items:
+            type: string
+          nullable: true
+        usual_channel:
+          type: string
+        account_creation_date:
+          type: string
+          format: date
+        last_profile_update:
+          type: string
+          format: date-time
+        daily_limit:
+          type: string
+        currency:
+          type: string
+        timezone:
+          type: string
+        segment:
+          type: string
+          enum: [retail, premium, business]
+    CreateCaseRequest:
+      type: object
+      required:
+        - transaction_id
+        - customer_id
+        - amount
+        - currency
+        - country
+        - channel
+        - device_id
+        - timestamp
+        - merchant_id
+      properties:
+        transaction_id:
+          type: string
+          minLength: 1
+        customer_id:
+          type: string
+          minLength: 1
+        amount:
+          type: string
+          description: Decimal string, > 0
+        currency:
+          type: string
+          minLength: 3
+          maxLength: 3
+        country:
+          type: string
+          minLength: 2
+          maxLength: 2
+        channel:
+          type: string
+          enum: [web, mobile]
+        device_id:
+          type: string
+          minLength: 1
+        timestamp:
+          type: string
+          format: date-time
+        merchant_id:
+          type: string
+          minLength: 1
+    CaseCreated:
+      type: object
+      required: [case_id, status, created_at]
+      properties:
+        case_id:
+          type: string
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    CaseSummary:
+      type: object
+      required: [case_id, status, amount, customer_id, created_at]
+      properties:
+        case_id:
+          type: string
+        status:
+          type: string
+        decision:
+          type: string
+          nullable: true
+          enum: [APPROVE, CHALLENGE, BLOCK, ESCALATE_TO_HUMAN]
+        confidence:
+          type: number
+          nullable: true
+        amount:
+          type: string
+        customer_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    CaseList:
+      type: object
+      required: [total, limit, offset, items]
+      properties:
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/CaseSummary"
+    TransactionList:
+      type: object
+      required: [total, page, limit, items]
+      properties:
+        total:
+          type: integer
+        page:
+          type: integer
+        limit:
+          type: integer
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Transaction"
+    Signal:
+      type: object
+      properties:
+        code:
+          type: string
+        description:
+          type: string
+        severity:
+          type: string
+          enum: [low, medium, high]
+    Decision:
+      type: object
+      properties:
+        decision:
+          type: string
+          enum: [APPROVE, CHALLENGE, BLOCK, ESCALATE_TO_HUMAN]
+        risk_score:
+          type: number
+          nullable: true
+        confidence:
+          type: number
+        base_confidence:
+          type: number
+          nullable: true
+        confidence_rationale:
+          type: string
+          nullable: true
+        scoring_version:
+          type: string
+          nullable: true
+        signals:
+          type: array
+          items:
+            $ref: "#/components/schemas/Signal"
+        citations_internal:
+          type: array
+          items:
+            type: object
+        citations_external:
+          type: array
+          items:
+            type: object
+        debate:
+          type: object
+          properties:
+            pro_fraud_argument:
+              type: string
+            pro_customer_argument:
+              type: string
+        agent_route:
+          type: array
+          items:
+            type: string
+        degraded_agents:
+          type: array
+          items:
+            type: string
+        explanation_customer:
+          type: string
+        explanation_audit:
+          type: string
+        decided_at:
+          type: string
+          format: date-time
+          nullable: true
+    HumanResolution:
+      type: object
+      properties:
+        action:
+          type: string
+          enum: [APPROVE, REJECT, BLOCK, CHALLENGE]
+        analyst_id:
+          type: string
+        notes:
+          type: string
+          nullable: true
+        resolved_at:
+          type: string
+          format: date-time
+    CaseDetail:
+      type: object
+      required: [case_id, status, transaction]
+      properties:
+        case_id:
+          type: string
+        status:
+          type: string
+        transaction:
+          $ref: "#/components/schemas/Transaction"
+        customer:
+          $ref: "#/components/schemas/CustomerBehavior"
+          nullable: true
+          description: Frozen snapshot of the customer profile used in the analysis
+        decision:
+          $ref: "#/components/schemas/Decision"
+          nullable: true
+        human_resolution:
+          $ref: "#/components/schemas/HumanResolution"
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ResolutionRequest:
+      type: object
+      required: [action, analyst_id]
+      properties:
+        action:
+          type: string
+          enum: [APPROVE, REJECT, BLOCK, CHALLENGE]
+        analyst_id:
+          type: string
+          minLength: 1
+        notes:
+          type: string
+          nullable: true

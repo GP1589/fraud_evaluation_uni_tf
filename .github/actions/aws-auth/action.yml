@@ -1,0 +1,55 @@
+name: AWS Auth (OIDC + deployment secrets)
+description: Configure AWS credentials via OIDC and export the deployment secrets from AWS Secrets Manager to $GITHUB_ENV.
+
+inputs:
+  aws-role-arn:
+    description: IAM role ARN to assume via OIDC.
+    required: true
+  aws-region:
+    description: AWS region to use.
+    required: true
+  secret-id:
+    description: AWS Secrets Manager secret id holding the deployment credentials.
+    required: false
+    default: fraud-detection/deploy
+  env-name:
+    description: Name of the environment variable that will hold the secret JSON.
+    required: false
+    default: DEPLOY_SECRETS
+
+runs:
+  using: composite
+  steps:
+    - name: Configure AWS credentials (OIDC)
+      uses: aws-actions/configure-aws-credentials@v4
+      with:
+        role-to-assume: ${{ inputs.aws-role-arn }}
+        aws-region: ${{ inputs.aws-region }}
+
+    - name: Export deployment secrets from AWS Secrets Manager
+      shell: bash
+      env:
+        SECRET_ID: ${{ inputs.secret-id }}
+        ENV_NAME: ${{ inputs.env-name }}
+      run: |
+        secret_json="$(
+          aws secretsmanager get-secret-value \
+            --secret-id "$SECRET_ID" \
+            --query SecretString \
+            --output text
+        )"
+
+        for key in db_password gemini_api_key opencode_api_key langsmith_api_key; do
+          value="$(printf '%s' "$secret_json" | jq -r --arg key "$key" '.[$key]')"
+          if [ -n "$value" ] && [ "$value" != "null" ]; then
+            echo "::add-mask::$value"
+          fi
+        done
+        echo "::add-mask::$secret_json"
+
+        {
+          echo "$ENV_NAME<<__SECRET_EOF__"
+          printf '%s' "$secret_json"
+          echo
+          echo "__SECRET_EOF__"
+        } >> "$GITHUB_ENV"

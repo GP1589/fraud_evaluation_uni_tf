@@ -1,0 +1,139 @@
+openapi: 3.0.0
+info:
+  title: Fraud Policies API
+  version: 1.0.0
+  description: CRUD API for the fraud policy catalog (corpus policy_chunks del motor; el RAG lo genera el motor).
+servers:
+  - url: /api/v1/policies
+paths:
+  /:
+    get:
+      summary: List policies
+      operationId: listPolicies
+      responses:
+        "200":
+          description: List of all policies ordered by policy_id ascending
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policies]
+                properties:
+                  policies:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Policy"
+    post:
+      summary: Create a policy
+      operationId: createPolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyCreate"
+      responses:
+        "201":
+          description: Policy created
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy]
+                properties:
+                  policy:
+                    $ref: "#/components/schemas/Policy"
+        "409":
+          description: A policy with that policy_id already exists
+  /{policy_id}:
+    parameters:
+      - name: policy_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Get a policy by id
+      operationId: getPolicy
+      responses:
+        "200":
+          description: The requested policy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy]
+                properties:
+                  policy:
+                    $ref: "#/components/schemas/Policy"
+        "404":
+          description: Policy not found
+    put:
+      summary: Update a policy (rule and/or version)
+      operationId: updatePolicy
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PolicyUpdate"
+      responses:
+        "200":
+          description: The updated policy
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy]
+                properties:
+                  policy:
+                    $ref: "#/components/schemas/Policy"
+        "404":
+          description: Policy not found
+    delete:
+      summary: Delete a policy
+      operationId: deletePolicy
+      responses:
+        "204":
+          description: Policy deleted
+        "404":
+          description: Policy not found
+components:
+  schemas:
+    Policy:
+      type: object
+      properties:
+        id:
+          type: string
+          description: chunk_id del corpus (policy_chunks)
+        policy_id:
+          type: string
+        rule:
+          type: string
+          nullable: true
+        version:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+    PolicyCreate:
+      type: object
+      required: [policy_id, rule, version]
+      properties:
+        policy_id:
+          type: string
+        rule:
+          type: string
+        version:
+          type: string
+    PolicyUpdate:
+      type: object
+      properties:
+        rule:
+          type: string
+          nullable: true
+        version:
+          type: string
+          nullable: true

@@ -5,12 +5,71 @@ on:
     branches: [main]
     paths:
       - "backend/**"
-      - ".github/workflows/deploy-backend.yml"
   workflow_dispatch:
 
+permissions:
+  id-token: write
+  contents: read
+
 jobs:
-  placeholder:
+  deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: TODO
-        run: echo "Backend deployment not yet implemented"
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: ./.github/actions/aws-auth
+        with:
+          aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: backend/*/package-lock.json
+
+      - name: Test transactions backend
+        working-directory: backend/transactions
+        run: |
+          npm ci
+          npm test
+
+      - name: Test policies backend
+        working-directory: backend/policies
+        run: |
+          npm ci
+          npm test
+
+      - name: Build transactions backend
+        working-directory: backend/transactions
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build policies backend
+        working-directory: backend/policies
+        run: |
+          npm ci
+          npm run build
+
+      - name: Export TF_VAR secrets
+        run: |
+          echo "TF_VAR_db_password=$(echo "$DEPLOY_SECRETS" | jq -r .db_password)" >> "$GITHUB_ENV"
+          echo "TF_VAR_gemini_api_key=$(echo "$DEPLOY_SECRETS" | jq -r .gemini_api_key)" >> "$GITHUB_ENV"
+          echo "TF_VAR_opencode_api_key=$(echo "$DEPLOY_SECRETS" | jq -r .opencode_api_key)" >> "$GITHUB_ENV"
+          echo "TF_VAR_langsmith_api_key=$(echo "$DEPLOY_SECRETS" | jq -r .langsmith_api_key)" >> "$GITHUB_ENV"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.15.0
+
+      - name: Terraform Init
+        working-directory: infra/stage2
+        run: terraform init -input=false
+
+      - name: Terraform Apply
+        working-directory: infra/stage2
+        run: terraform apply -auto-approve -input=false
